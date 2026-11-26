@@ -77,7 +77,7 @@ def test_real_model_reports_itself():
         pytest.skip("No spaCy model loaded")
     assert n._MODEL_NAME in n.semantic_method()
     if n._SEMANTIC_AVAILABLE:
-        assert "word-vector cosine similarity" in n.semantic_method()
+        assert "content-word vector cosine similarity" in n.semantic_method()
     else:
         assert "TF-IDF fallback" in n.semantic_method()
 
@@ -93,3 +93,41 @@ def test_evaluation_method_field_matches_similarity_path(monkeypatch):
     monkeypatch.setattr(n, "_SEMANTIC_AVAILABLE", False)
     result = n.analyze_answer(Q(), "Normalization reduces redundancy in relational tables.")
     assert "TF-IDF fallback" in result["evaluationMethod"]
+
+
+def test_stopword_centroid_does_not_inflate_similarity():
+    """Regression: Doc.similarity averages stop words, so shared English
+    scaffolding made unrelated fluent answers score as high as on-topic
+    ones (measured: off-topic 77.9 vs on-topic 78.0 before the fix).
+
+    Content-word cosine must rank: unrelated << off-topic technical <
+    on-topic < near-identical.
+    """
+    if not n._SEMANTIC_AVAILABLE:
+        pytest.skip("semantic vectors unavailable")
+
+    ref = "Explain how database normalization reduces redundancy in relational schemas."
+    unrelated_fluent = n.semantic_similarity(
+        ref,
+        "I like to cook pasta with fresh tomatoes and basil, then bake it with cheese.",
+    )
+    unrelated_technical = n.semantic_similarity(
+        ref,
+        "The React component uses useState hooks to manage local state and re-render the view.",
+    )
+    same_topic = n.semantic_similarity(
+        ref,
+        "Normalization splits tables into third normal form so updates do not create duplicate rows.",
+    )
+    near_identical = n.semantic_similarity(
+        ref,
+        "Normalization reduces redundancy by splitting data into tables and removing duplicate updates.",
+    )
+
+    # The core regression: off-topic must never tie with or beat on-topic.
+    assert unrelated_technical < same_topic, (unrelated_technical, same_topic)
+    # A fluent but wholly unrelated answer must score near the floor.
+    assert unrelated_fluent < 30, unrelated_fluent
+    # Near-identical phrasing must stay clearly above any off-topic answer.
+    assert near_identical > unrelated_technical + 10, (near_identical, unrelated_technical)
+    assert near_identical > same_topic

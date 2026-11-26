@@ -7,9 +7,12 @@ Processing chain:
   3. Concept extraction: expected concepts are matched against lemmatized
      answer tokens, noun chunks, and semantic vector similarity (no reliance
      on exact substring matches only).
-  4. Semantic similarity: cosine similarity of spaCy word vectors
-     (en_core_web_md) with a transparent TF-IDF fallback when the trained
-     model is unavailable.
+   4. Semantic similarity: cosine similarity of content-word mean vectors
+      (spaCy en_core_web_md). Stop words are excluded before averaging:
+      shared English scaffolding ("the", "of", "and"...) otherwise dominates
+      the doc centroid and inflates similarity between unrelated fluent
+      texts. Falls back to a transparent TF-IDF score when the trained
+      model is unavailable.
   5. Deterministic scoring along separate, documented dimensions:
      relevance, concept coverage, technical depth, clarity, completeness,
      and (for behavioral questions) a heuristic STAR structure score.
@@ -178,19 +181,69 @@ def _tfidf_similarity(a, b):
     return round((dot / (norm_a * norm_b) * 100) if norm_a and norm_b else 0.0, 1)
 
 
-def semantic_similarity(a, b):
-    """Cosine similarity scaled to 0-100 using spaCy word vectors.
+def _doc_content_vector(doc):
+    """Mean word vector over substantive tokens only.
 
-    Falls back to TF-IDF when the vector model is unavailable. The active
-    method is always reported via semantic_method().
+    spaCy's Doc.vector averages every token, including stop words. Because
+    stop words appear in all fluent English, their shared centroid pushes
+    the similarity of unrelated texts artificially high. Excluding stop
+    words, punctuation, whitespace, and vectorless tokens makes the cosine
+    reflect content overlap instead of shared language scaffolding.
+    """
+    total = None
+    count = 0
+    for tok in doc:
+        if tok.is_space or tok.is_punct or tok.is_stop or not tok.has_vector:
+            continue
+        vec = tok.vector
+        if total is None:
+            total = vec.copy()
+        else:
+            total = vec + total
+        count += 1
+    if not count:
+        return None
+    return total / count
+
+
+def _cosine(u, v):
+    """Cosine similarity of two vectors; None when either has zero norm."""
+    norm_u = float((u * u).sum() ** 0.5)
+    norm_v = float((v * v).sum() ** 0.5)
+    if not norm_u or not norm_v:
+        return None
+    return float((u * v).sum() / (norm_u * norm_v))
+
+
+def _content_doc_similarity(da, db):
+    """Content-word cosine between two spaCy docs in [0, 1]; None if no
+    content vectors are available on either side."""
+    va = _doc_content_vector(da)
+    vb = _doc_content_vector(db)
+    if va is None or vb is None:
+        return None
+    sim = _cosine(va, vb)
+    if sim is None:
+        return None
+    return max(0.0, min(1.0, sim))
+
+
+def semantic_similarity(a, b):
+    """Content-word cosine similarity scaled to 0-100 using spaCy vectors.
+
+    Stop words are excluded from the averaged centroid (see
+    _doc_content_vector) so unrelated fluent answers are not rewarded for
+    shared English scaffolding. Falls back to TF-IDF when the vector model
+    is unavailable. The active method is always reported via
+    semantic_method().
     """
     if not a.strip() or not b.strip():
         return 0.0
     if _SEMANTIC_AVAILABLE:
         try:
-            da, db = _nlp(a), _nlp(b)
-            if da.has_vector and db.has_vector:
-                return round(max(0.0, da.similarity(db)) * 100, 1)
+            sim = _content_doc_similarity(_nlp(a), _nlp(b))
+            if sim is not None:
+                return round(sim * 100, 1)
         except Exception:
             pass
     return _tfidf_similarity(a, b)
@@ -198,7 +251,7 @@ def semantic_similarity(a, b):
 
 def semantic_method():
     if _SEMANTIC_AVAILABLE:
-        return f"spaCy {_MODEL_NAME} word-vector cosine similarity"
+        return f"spaCy {_MODEL_NAME} content-word vector cosine similarity (stop words excluded)"
     if _nlp is not None:
         return f"spaCy {_MODEL_NAME} (no vectors) with TF-IDF fallback"
     return "TF-IDF fallback (spaCy model unavailable)"
@@ -227,14 +280,17 @@ def concept_match(answer, concepts):
         if not (direct or in_chunk or synonym) and _SEMANTIC_AVAILABLE and answer_doc is not None:
             try:
                 cdoc = _nlp(concept)
-                if cdoc.has_vector:
-                    best = 0.0
-                    for chunk in answer_doc.noun_chunks:
-                        if chunk.has_vector:
-                            best = max(best, chunk.similarity(cdoc))
-                    if answer_doc.has_vector:
-                        best = max(best, answer_doc.similarity(cdoc) * 0.9)
-                    vector_hit = best >= 0.65
+                best = 0.0
+                # Content-word cosine on both sides: whole-doc similarity
+                # against a short concept is inflated by shared stop words.
+                for chunk in answer_doc.noun_chunks:
+                    s = _content_doc_similarity(chunk, cdoc)
+                    if s is not None:
+                        best = max(best, s)
+                s = _content_doc_similarity(answer_doc, cdoc)
+                if s is not None:
+                    best = max(best, s * 0.9)
+                vector_hit = best >= 0.65
             except Exception:
                 vector_hit = False
         if direct or in_chunk or synonym or vector_hit:
