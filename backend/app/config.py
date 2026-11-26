@@ -5,10 +5,71 @@ from dotenv import load_dotenv
 # Load backend/.env when present; real environment variables take precedence.
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
 
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./preppilot.db")
+APP_ENV = os.getenv("APP_ENV", "development").strip().lower()
+IS_PRODUCTION = APP_ENV == "production"
+
+# Absolute SQLite path (backend/preppilot.db) so the database does not
+# depend on the process working directory. Postgres URLs pass through as-is.
+_DEFAULT_SQLITE = "sqlite:///" + os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "preppilot.db"
+)
+DATABASE_URL = os.getenv("DATABASE_URL", _DEFAULT_SQLITE)
 JWT_SECRET = os.getenv("JWT_SECRET", "preppilot-dev-secret-change-me")
 JWT_ALGORITHM = "HS256"
 TOKEN_EXPIRE_MINUTES = int(os.getenv("TOKEN_EXPIRE_MINUTES", "1440"))
+
+# Comma-separated list of allowed browser origins for CORS.
+DEFAULT_CORS_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173"
+CORS_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv("CORS_ORIGINS", DEFAULT_CORS_ORIGINS).split(",")
+    if origin.strip()
+]
+
+# Login brute-force protection: failed attempts allowed per email+IP window.
+LOGIN_RATE_LIMIT = int(os.getenv("LOGIN_RATE_LIMIT", "5"))
+LOGIN_RATE_WINDOW_SECONDS = int(os.getenv("LOGIN_RATE_WINDOW_SECONDS", "300"))
+
+# Per-question time limit enforced server-side (seconds) plus a small grace
+# window for network latency before late answers are rejected.
+QUESTION_TIME_LIMIT_SECONDS = int(os.getenv("QUESTION_TIME_LIMIT_SECONDS", "90"))
+QUESTION_TIME_GRACE_SECONDS = int(os.getenv("QUESTION_TIME_GRACE_SECONDS", "15"))
+
+# Password reset tokens (minutes until expiry).
+PASSWORD_RESET_TTL_MINUTES = int(os.getenv("PASSWORD_RESET_TTL_MINUTES", "30"))
+
+# Outbound SMTP for password-reset mail. Empty host disables sending; in
+# development the reset token is returned in the response instead (never in
+# production — validate_config() requires SMTP there).
+SMTP_HOST = os.getenv("SMTP_HOST", "")
+SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
+SMTP_USER = os.getenv("SMTP_USER", "")
+SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
+SMTP_FROM = os.getenv("SMTP_FROM", "PrepPilot <no-reply@preppilot.example>")
+# Public frontend origin used to build links in outgoing email.
+FRONTEND_BASE_URL = os.getenv("FRONTEND_BASE_URL", "http://localhost:5173")
+
+# LLM spend controls for dynamic question generation.
+QUESTION_GEN_DAILY_LIMIT = int(os.getenv("QUESTION_GEN_DAILY_LIMIT", "50"))
+QUESTION_GEN_CACHE_SECONDS = int(os.getenv("QUESTION_GEN_CACHE_SECONDS", "600"))
+
+
+def validate_config():
+    """Fail fast on unsafe configuration instead of serving forgeable tokens."""
+    problems = []
+    if IS_PRODUCTION:
+        if not JWT_SECRET or JWT_SECRET == "preppilot-dev-secret-change-me":
+            problems.append(
+                "JWT_SECRET must be set to a strong random value when APP_ENV=production"
+            )
+        if not CORS_ORIGINS:
+            problems.append("CORS_ORIGINS must be set when APP_ENV=production")
+        if not SMTP_HOST:
+            problems.append(
+                "SMTP_HOST must be set when APP_ENV=production (password reset requires email)"
+            )
+    if problems:
+        raise RuntimeError("Invalid configuration: " + "; ".join(problems))
 
 # Optional LLM provider for dynamic question generation. Leave the key empty
 # to run purely from the built-in question bank.

@@ -23,14 +23,21 @@ def verify_password(password: str, stored: str) -> bool:
     except Exception:
         return False
 
-def create_access_token(user_id: int) -> str:
+def create_access_token(user_id: int, token_version: int = 0) -> str:
     exp = datetime.now(timezone.utc) + timedelta(minutes=TOKEN_EXPIRE_MINUTES)
-    return jwt.encode({"sub": str(user_id), "exp": exp}, JWT_SECRET, algorithm=JWT_ALGORITHM)
+    return jwt.encode(
+        {"sub": str(user_id), "exp": exp, "ver": token_version},
+        JWT_SECRET,
+        algorithm=JWT_ALGORITHM,
+    )
 
 def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(bearer), db: Session = Depends(get_db)):
     try:
         payload = jwt.decode(credentials.credentials, JWT_SECRET, algorithms=[JWT_ALGORITHM])
         user = db.get(User, int(payload["sub"]))
+        # Revocation: tokens minted before a logout/password reset are rejected.
+        if user is not None and payload.get("ver", 0) != (user.token_version or 0):
+            user = None
     except Exception:
         user = None
     if not user:

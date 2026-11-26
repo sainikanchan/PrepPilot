@@ -15,8 +15,10 @@ import json
 import logging
 import random
 import re
+import time
 import urllib.request
 import urllib.error
+from datetime import date
 
 from sqlalchemy.orm import Session
 
@@ -27,15 +29,29 @@ from ..config import (
     OPENAI_API_KEY,
     OPENAI_BASE_URL,
     OPENAI_MODEL,
+    QUESTION_GEN_CACHE_SECONDS,
+    QUESTION_GEN_DAILY_LIMIT,
     QUESTION_GEN_TIMEOUT_SECONDS,
     QUESTION_PROVIDER,
 )
 from ..models import InterviewSession, Question
+from .question_bank import QUESTIONS
 
 logger = logging.getLogger(__name__)
 
 BEHAVIORAL_DOMAINS = {"product-management", "behavioral-hr"}
 DIFFICULTIES = ("easy", "medium", "hard")
+
+# Only known domains reach the LLM prompt (blocks prompt injection via
+# arbitrary client-supplied domain strings).
+ALLOWED_DOMAINS = {q["domain"] for q in QUESTIONS}
+
+# Short-lived cache of validated provider output so repeated identical
+# requests within the window do not spend provider quota.
+_provider_cache: dict[tuple, tuple[float, list]] = {}
+
+# Per-user per-day provider call counts (in-process; single-worker deploy).
+_provider_calls: dict[tuple[int, str], int] = {}
 
 DIFFICULTY_RULES = {
     "easy": (
@@ -130,9 +146,10 @@ def _call_gemini(prompt: str):
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.8},
     }).encode("utf-8")
     request = urllib.request.Request(
-        f"{GEMINI_BASE_URL}/models/{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}",
+        f"{GEMINI_BASE_URL}/models/{GEMINI_MODEL}:generateContent",
         data=payload,
-        headers={"Content-Type": "application/json"},
+        # Key in header, never the URL: query strings leak into proxy/infra logs.
+        headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY},
         method="POST",
     )
     try:
@@ -214,6 +231,31 @@ def _recent_question_ids(db: Session, user_id: int, limit_sessions: int = 3):
     return seen
 
 
+def _quota_allows(user_id: int) -> bool:
+    """True when this user is under the daily provider-call limit."""
+    today = date.today().isoformat()
+    return _provider_calls.get((user_id, today), 0) < QUESTION_GEN_DAILY_LIMIT
+
+
+def _record_provider_call(user_id: int) -> None:
+    today = date.today().isoformat()
+    key = (user_id, today)
+    _provider_calls[key] = _provider_calls.get(key, 0) + 1
+
+
+def _cached_provider_output(domain: str, difficulty: str, count: int):
+    key = (QUESTION_PROVIDER, domain, difficulty, count)
+    entry = _provider_cache.get(key)
+    if entry and entry[0] > time.time():
+        return entry[1]
+    return None
+
+
+def _cache_provider_output(domain: str, difficulty: str, count: int, questions: list) -> None:
+    key = (QUESTION_PROVIDER, domain, difficulty, count)
+    _provider_cache[key] = (time.time() + QUESTION_GEN_CACHE_SECONDS, questions)
+
+
 def select_questions(db: Session, user_id: int, domain: str, difficulty: str, count: int):
     """Return exactly `count` Question rows for the interview, or raise.
 
@@ -222,27 +264,42 @@ def select_questions(db: Session, user_id: int, domain: str, difficulty: str, co
     """
     if difficulty not in DIFFICULTIES:
         raise ValueError("Difficulty must be easy, medium, or hard")
+    if domain not in ALLOWED_DOMAINS:
+        raise ValueError("Unknown interview domain")
 
     chosen = []
     used_texts = set()
 
-    # 1) Dynamic generation when a provider is configured.
-    try:
-        raw = _call_provider(build_prompt(domain, difficulty, count))
-        for q in validate_generated(raw, domain, difficulty):
-            if len(chosen) >= count:
-                break
-            existing = db.query(Question).filter(Question.text == q["text"]).first()
-            row = existing or Question(**q)
-            if existing is None:
-                db.add(row)
-                db.flush()
-            chosen.append(row)
-            used_texts.add(re.sub(r"\W+", " ", q["text"].lower()).strip())
-    except Exception as exc:  # provider failure/timeout/parse error
-        # Log a safe category only — never the API key, headers, or body.
-        logger.warning("Question generation provider failed: %s", exc)
-        db.rollback()
+    # 1) Dynamic generation when a provider is configured. Cached output and
+    #    the daily quota keep provider spend bounded.
+    validated = _cached_provider_output(domain, difficulty, count)
+    if validated is None:
+        if not _quota_allows(user_id):
+            logger.info(
+                "Question generation quota reached for user; using question bank only"
+            )
+        else:
+            _record_provider_call(user_id)
+            try:
+                raw = _call_provider(build_prompt(domain, difficulty, count))
+                validated = validate_generated(raw, domain, difficulty)
+                if validated:
+                    _cache_provider_output(domain, difficulty, count, validated)
+            except Exception as exc:  # provider failure/timeout/parse error
+                # Log a safe category only — never the API key, headers, or body.
+                logger.warning("Question generation provider failed: %s", exc)
+                db.rollback()
+                validated = None
+    for q in validated or []:
+        if len(chosen) >= count:
+            break
+        existing = db.query(Question).filter(Question.text == q["text"]).first()
+        row = existing or Question(**q)
+        if existing is None:
+            db.add(row)
+            db.flush()
+        chosen.append(row)
+        used_texts.add(re.sub(r"\W+", " ", q["text"].lower()).strip())
 
     # 2) Fallback / fill from shuffled question bank, avoiding recent usage.
     pool = db.query(Question).filter(Question.domain == domain, Question.difficulty == difficulty).all()

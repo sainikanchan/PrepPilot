@@ -66,23 +66,47 @@ npm run dev        # http://localhost:5173
 npm run build      # production build into dist/
 ```
 
-The frontend expects the API at `http://127.0.0.1:8000/api` (override with
-`VITE_API_URL`).
+The frontend expects the API at `http://127.0.0.1:8000/api` in development.
+Production builds default to same-origin `/api` — proxy `/api` to the backend
+(or set `VITE_API_URL`, see `Frontend/.env.example`).
 
 ## Environment variables (backend/.env)
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `DATABASE_URL` | `sqlite:///./preppilot.db` | SQLAlchemy URL |
-| `JWT_SECRET` | dev fallback | **Change in production** |
+| `APP_ENV` | `development` | Set to `production` to enforce secrets/CORS/SMTP and disable `/docs` |
+| `DATABASE_URL` | absolute `backend/preppilot.db` | SQLAlchemy URL (SQLite or Postgres) |
+| `JWT_SECRET` | dev fallback | **Required and validated in production** |
 | `TOKEN_EXPIRE_MINUTES` | `1440` | JWT lifetime |
+| `CORS_ORIGINS` | localhost:5173 | Comma-separated allowed browser origins |
+| `LOGIN_RATE_LIMIT` / `LOGIN_RATE_WINDOW_SECONDS` | `5` / `300` | Failed-login lockout per IP+email |
+| `QUESTION_TIME_LIMIT_SECONDS` / `QUESTION_TIME_GRACE_SECONDS` | `90` / `15` | Server-side per-question deadline (+ grace for latency) |
+| `PASSWORD_RESET_TTL_MINUTES` | `30` | Password-reset token lifetime |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASSWORD` / `SMTP_FROM` | empty | Password-reset mail (**required in production**) |
+| `FRONTEND_BASE_URL` | `http://localhost:5173` | Origin used to build links in outgoing email |
+| `QUESTION_GEN_DAILY_LIMIT` / `QUESTION_GEN_CACHE_SECONDS` | `50` / `600` | LLM spend controls |
+| `WEB_CONCURRENCY` / `GUNICORN_TIMEOUT` / `GUNICORN_MAX_REQUESTS` | `2` / `60` / `1000` | Gunicorn tuning (see `backend/gunicorn_conf.py`) |
+| `LOG_LEVEL` | `INFO` | App log level |
 
-## Database and seeding
+Without SMTP configured (development only), `POST /api/auth/forgot-password`
+returns a `devResetToken` in the response so the reset flow can be exercised
+end-to-end. Production startup fails fast if `SMTP_HOST` is empty.
 
-Schema is created automatically on startup. Seeding is **idempotent** and runs
-at startup: it inserts only seed questions whose `text` is not already present.
-Nothing is deleted; existing questions, users, and interview history are kept.
-To re-run manually:
+## Database, migrations, and seeding
+
+Schema is managed by **Alembic** (`backend/migrations/`). On startup the app
+upgrades to the latest revision automatically; pre-Alembic databases are
+adopted into the baseline automatically (data preserved).
+
+```bash
+cd backend
+.venv/bin/alembic upgrade head           # apply pending migrations
+.venv/bin/alembic revision --autogenerate -m "describe change"   # new migration
+```
+
+Seeding is **idempotent** and runs at startup: it inserts only seed questions
+whose `text` is not already present. Nothing is deleted; existing questions,
+users, and interview history are kept. To re-run manually:
 
 ```bash
 cd backend && .venv/bin/python -c "from app.main import seed_questions; seed_questions()"
@@ -123,6 +147,24 @@ MediaPipe) and stored per answer. They are **separate** from answer correctness
 and are labeled as estimates, not psychological measurements. Raw audio/video
 is kept in memory only and never uploaded.
 
+The report's **headline score is content-only**: because delivery metrics come
+from the client and are not independently verified, they are reported in a
+separate `confidenceAnalysis` block (with an explanatory note) instead of being
+blended into the score.
+
+## Auth and session security
+
+- `POST /api/auth/logout` revokes **all** outstanding tokens for the user via a
+  `token_version` claim checked on every authenticated request.
+- Password reset: `POST /api/auth/forgot-password` (always 202 — no account
+  enumeration, rate-limited per IP) emails a single-use, SHA-256-hashed,
+  30-minute token; `POST /api/auth/reset-password` consumes it and revokes all
+  sessions. Frontend pages: `/forgot-password` and `/reset-password?token=…`.
+- The per-question timer is enforced **server-side**: `session_view` returns
+  the real remaining `timerSeconds`, and answers arriving after
+  `QUESTION_TIME_LIMIT_SECONDS + grace` are rejected with `408` regardless of
+  what the client displays.
+
 ## Testing
 
 ```bash
@@ -137,6 +179,38 @@ next question, adaptive difficulty, completion, report retrieval, report and
 session ownership (two accounts), and idempotent seeding.
 
 Frontend: `cd Frontend && npm run build` (verified with Vite 6).
+
+Continuous integration runs both on every push/PR
+(`.github/workflows/ci.yml`): `pytest` (with the spaCy model installed) and
+`npm run build`.
+
+## Production deployment
+
+**Gunicorn (no Docker):**
+
+```bash
+cd backend
+APP_ENV=production JWT_SECRET=… CORS_ORIGINS=https://app.example.com \
+SMTP_HOST=smtp.example.com FRONTEND_BASE_URL=https://app.example.com \
+gunicorn -c gunicorn_conf.py app.main:app
+```
+
+Migrations are applied automatically at startup (`alembic upgrade head`).
+
+**Docker Compose** (backend + frontend/nginx, same-origin `/api` proxy):
+
+```bash
+export JWT_SECRET=$(python3 -c "import secrets; print(secrets.token_urlsafe(48))")
+export SMTP_HOST=smtp.example.com SMTP_USER=… SMTP_PASSWORD=…
+export CORS_ORIGINS=https://app.example.com FRONTEND_BASE_URL=https://app.example.com
+docker compose up --build
+```
+
+`JWT_SECRET` and `SMTP_HOST` are **required by the backend at startup** when
+`APP_ENV=production` — the container exits with a clear validation error if
+either is missing (matching `validate_config()`). Data lives in the
+`preppilot-data` volume. The nginx config (`Frontend/nginx.conf`) proxies
+`/api/` to the backend and serves the SPA with a history fallback.
 
 ## Browser limitations
 

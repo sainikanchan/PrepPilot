@@ -17,7 +17,10 @@ def build_report(session):
     face=avg([a.face_presence_score for a in answers if a.face_presence_score])
     expression=avg([a.expression_engagement_score for a in answers if a.expression_engagement_score])
     delivery_available=any(a.confidence_score or a.eye_contact_score or a.speech_pace_score or a.pause_control_score or a.face_presence_score or a.expression_engagement_score for a in answers)
-    overall=round(content*.65 + confidence*.35) if confidence else content
+    # Headline score is content-only. Delivery/confidence metrics are collected
+    # in the browser and are not independently verified, so they are reported
+    # separately instead of being blended into the score.
+    overall=content
     strengths=[]; weaknesses=[]
     if relevance>=75: strengths.append("Answers generally stay relevant to the question.")
     else: weaknesses.append("Make the first part of each answer directly address the question.")
@@ -42,10 +45,10 @@ def build_report(session):
           "scoringMethod": "25% question-term overlap, 35% expected-concept coverage/reference TF-IDF, 20% clarity, 20% structure; behavioral STAR is separate.",
           "starAnalysis": answer.star_analysis or {},
           "evaluationStatus": answer.evaluation_status or "evaluated"})
-    subtitle="Content and observable delivery analysis from your completed interview" if delivery_available else "Content analysis from your completed interview; no delivery metrics were available"
+    subtitle="Content score with separately reported browser-observed delivery analysis" if delivery_available else "Content analysis from your completed interview; no delivery metrics were available"
     return {"sessionId":session.id,"score":overall,"subtitle":subtitle,"domain":session.domain,"difficulty":session.difficulty,
       "skillCards":[{"name":"Answer quality","score":content},{"name":"Relevance","score":relevance},{"name":"Technical depth","score":technical},{"name":"Clarity","score":clarity},{"name":"Structure","score":structure}],
-      "confidenceAnalysis":{"available":delivery_available,"confidenceScore":confidence,"eyeContactScore":eye,"speechPaceScore":speech,"pauseControlScore":pause,"facePresenceScore":face,"expressionEngagementScore":expression},
+      "confidenceAnalysis":{"available":delivery_available,"note":"Delivery metrics are measured in your browser and are not independently verified; they are reported separately from the content score.","confidenceScore":confidence,"eyeContactScore":eye,"speechPaceScore":speech,"pauseControlScore":pause,"facePresenceScore":face,"expressionEngagementScore":expression},
       "answerAnalysis":{"answerQuality":content,"relevance":relevance,"technicalDepth":technical,"clarity":clarity,"structure":structure,"answersEvaluated":len(answers),"details":details},
       "adaptationHistory":session.adaptation_history or [],
       "strengths":strengths,"weaknesses":weaknesses,"recommendations":recs}

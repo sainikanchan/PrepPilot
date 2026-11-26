@@ -1,6 +1,7 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
+from ..config import QUESTION_TIME_GRACE_SECONDS, QUESTION_TIME_LIMIT_SECONDS
 from ..database import get_db
 from ..models import InterviewAnswer, InterviewSession, Question
 from ..schemas import AnswerRequest, StartInterviewRequest
@@ -15,13 +16,23 @@ WEAK_SCORE_THRESHOLD = 50
 # Rule-based adaptation thresholds; tweak these constants to tune session behavior.
 
 
+def _remaining_seconds(session):
+    """Server-side remaining time for the current question (never negative)."""
+    if not session.question_started_at:
+        return QUESTION_TIME_LIMIT_SECONDS
+    elapsed = (datetime.utcnow() - session.question_started_at).total_seconds()
+    return max(0, round(QUESTION_TIME_LIMIT_SECONDS - elapsed))
+
+
 def session_view(session, db):
     questions = [db.get(Question, qid) for qid in session.question_ids or []]
     return {
         "sessionId": session.id, "domain": session.domain,
         "difficulty": session.difficulty, "status": session.status,
         "currentQuestionIndex": session.current_question_index,
-        "timerSeconds": 90, "questions": [q.text for q in questions if q],
+        "timerSeconds": _remaining_seconds(session) if session.status == "active" else 0,
+        "timeLimitSeconds": QUESTION_TIME_LIMIT_SECONDS,
+        "questions": [q.text for q in questions if q],
         "questionDifficulties": [q.difficulty for q in questions if q],
         "adaptationHistory": session.adaptation_history or [],
         "monitoringEvents": session.monitoring_events or [],
@@ -49,7 +60,8 @@ def start(payload: StartInterviewRequest, db: Session = Depends(get_db), user=De
     except ValueError as exc:
         raise HTTPException(422, str(exc))
     session = InterviewSession(user_id=user.id, domain=payload.domain, difficulty=payload.difficulty,
-                               question_ids=[q.id for q in chosen], adaptation_history=[], monitoring_events=[])
+                               question_ids=[q.id for q in chosen], adaptation_history=[], monitoring_events=[],
+                               question_started_at=datetime.utcnow())
     db.add(session); db.commit(); db.refresh(session)
     return session_view(session, db)
 
@@ -95,6 +107,12 @@ def answer(payload: AnswerRequest, db: Session = Depends(get_db), user=Depends(g
         raise HTTPException(409, "This question has already been answered")
     if not payload.answer.strip():
         raise HTTPException(422, "Please provide an answer before continuing")
+    # Server-side deadline: answers after limit+grace are rejected, so the
+    # timer cannot be defeated by a modified client.
+    if session.question_started_at:
+        elapsed = (datetime.utcnow() - session.question_started_at).total_seconds()
+        if elapsed > QUESTION_TIME_LIMIT_SECONDS + QUESTION_TIME_GRACE_SECONDS:
+            raise HTTPException(408, "Time limit reached for this question")
     question = db.get(Question, session.question_ids[session.current_question_index])
     result = analyze_answer(question, payload.answer)
     answer_row = InterviewAnswer(
@@ -168,6 +186,7 @@ def next_question(db: Session = Depends(get_db), user=Depends(get_current_user))
     if not replacement:
         raise HTTPException(409, "No unused questions remain in this domain")
     session.question_ids[index + 1] = replacement.id
+    session.question_started_at = datetime.utcnow()
     history = list(session.adaptation_history or [])
     history.append({"afterQuestion": index + 1, "from": previous_difficulty, "to": replacement.difficulty, "answerScore": last.score, "reason": reason})
     session.adaptation_history = history
