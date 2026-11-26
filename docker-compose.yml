@@ -1,9 +1,46 @@
+# PrepPilot full stack: Postgres + FastAPI backend + nginx frontend.
+#
+# One-command local demo:
+#   export JWT_SECRET=$(python3 -c "import secrets; print(secrets.token_urlsafe(48))")
+#   docker compose up --build
+#
+# Production requires APP_ENV=production (set below) and the backend's
+# validate_config() fails fast if JWT_SECRET, CORS_ORIGINS, or SMTP_HOST
+# are missing — generate JWT_SECRET with the command above and set SMTP_*
+# to a real provider for password-reset mail.
+
 services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-preppilot}
+      # The official image fails fast with a clear error when this is empty
+      # ("Database is uninitialized and superuser password is not specified"),
+      # so no ${VAR:?} guard here — those break `docker compose down`.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      POSTGRES_DB: ${POSTGRES_DB:-preppilot}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-preppilot} -d ${POSTGRES_DB:-preppilot}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: always
+
   backend:
     build: ./backend
+    depends_on:
+      db:
+        condition: service_healthy
     environment:
-      APP_ENV: production
-      DATABASE_URL: sqlite:////data/preppilot.db
+      # production (default) enforces JWT_SECRET + CORS_ORIGINS + SMTP_HOST
+      # via validate_config(). For a local demo without SMTP, run with
+      # APP_ENV=development — password reset then returns a devResetToken
+      # instead of sending mail (never allowed in production).
+      APP_ENV: ${APP_ENV:-production}
+      # psycopg2 driver; db service hostname resolves inside the compose network.
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-preppilot}:${POSTGRES_PASSWORD:-}@db:5432/${POSTGRES_DB:-preppilot}
       # Required at startup by the backend's validate_config() (fails fast with
       # a clear error if missing): generate JWT_SECRET with
       #   python3 -c "import secrets; print(secrets.token_urlsafe(48))"
@@ -18,17 +55,31 @@ services:
       FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost}
       QUESTION_PROVIDER: ${QUESTION_PROVIDER:-gemini}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-    volumes:
-      - preppilot-data:/data
+      # Rate limits are process-local; one worker keeps them exact.
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-1}
     ports:
       - "${BACKEND_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).status == 200 else 1)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    restart: always
 
   frontend:
     build: ./Frontend
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     ports:
       - "${FRONTEND_PORT:-80}:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    restart: always
 
 volumes:
-  preppilot-data:
+  pgdata:
