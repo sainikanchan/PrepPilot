@@ -11,6 +11,8 @@ from ..config import (
     LOGIN_RATE_LIMIT,
     LOGIN_RATE_WINDOW_SECONDS,
     PASSWORD_RESET_TTL_MINUTES,
+    REGISTER_RATE_LIMIT,
+    REGISTER_RATE_WINDOW_SECONDS,
     SMTP_HOST,
 )
 from ..database import get_db
@@ -26,6 +28,10 @@ router = APIRouter()
 _login_limiter = SlidingWindowLimiter(LOGIN_RATE_LIMIT, LOGIN_RATE_WINDOW_SECONDS)
 # Forgot-password requests per IP (prevents token-spam / mail-bombing).
 _forgot_limiter = SlidingWindowLimiter(10, 300)
+# Signups per IP (prevents bulk bot-account creation). Successful
+# registrations reset the key so one person can create a few accounts
+# in a row; only sustained volume is blocked.
+_register_limiter = SlidingWindowLimiter(REGISTER_RATE_LIMIT, REGISTER_RATE_WINDOW_SECONDS)
 
 
 def user_out(u): return UserOut(id=u.id, name=u.name, email=u.email)
@@ -41,7 +47,13 @@ class ResetPasswordRequest(BaseModel):
 
 
 @router.post('/register', response_model=AuthResponse, status_code=201)
-def register(p: RegisterRequest, db: Session = Depends(get_db)):
+def register(p: RegisterRequest, request: Request, db: Session = Depends(get_db)):
+    ip = request.client.host if request.client else "unknown"
+    if not _register_limiter.allowed(ip):
+        raise HTTPException(429, 'Too many signups from this address. Try again later.')
+    # Count every attempt (success or duplicate): bulk-created *valid*
+    # accounts are the abuse we are blocking, so successes must not reset.
+    _register_limiter.record_attempt(ip)
     if db.query(User).filter(User.email == p.email.lower()).first():
         raise HTTPException(409, 'Email already registered')
     u = User(name=p.name.strip(), email=p.email.lower(), password_hash=hash_password(p.password))

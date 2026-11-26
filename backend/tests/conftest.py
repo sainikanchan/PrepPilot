@@ -3,9 +3,19 @@ import sys
 import tempfile
 
 # Use an isolated database for the whole test session BEFORE importing the app.
-_tmp = tempfile.mkdtemp(prefix="preppilot_test_")
-os.environ["DATABASE_URL"] = f"sqlite:///{_tmp}/test.db"
+# Default: a fresh temp SQLite file per session. Set PREPPILOT_TEST_DATABASE_URL
+# to run the same suite against another backend (e.g. Postgres in verification).
+if os.environ.get("PREPPILOT_TEST_DATABASE_URL"):
+    os.environ["DATABASE_URL"] = os.environ["PREPPILOT_TEST_DATABASE_URL"]
+else:
+    _tmp = tempfile.mkdtemp(prefix="preppilot_test_")
+    os.environ["DATABASE_URL"] = f"sqlite:///{_tmp}/test.db"
 os.environ["JWT_SECRET"] = "test-secret"
+# The suite registers many accounts from one TestClient IP; keep the
+# production default (10) for real deployments but don't let it throttle
+# tests. The limiter itself is covered by a dedicated test that lowers
+# the threshold directly.
+os.environ.setdefault("REGISTER_RATE_LIMIT", "100000")
 # Never call a real provider during tests; relevant tests monkeypatch instead.
 os.environ["OPENAI_API_KEY"] = ""
 os.environ["GEMINI_API_KEY"] = ""

@@ -30,6 +30,10 @@ CORS_ORIGINS = [
 LOGIN_RATE_LIMIT = int(os.getenv("LOGIN_RATE_LIMIT", "5"))
 LOGIN_RATE_WINDOW_SECONDS = int(os.getenv("LOGIN_RATE_WINDOW_SECONDS", "300"))
 
+# Bulk signup protection: registration attempts allowed per IP window.
+REGISTER_RATE_LIMIT = int(os.getenv("REGISTER_RATE_LIMIT", "10"))
+REGISTER_RATE_WINDOW_SECONDS = int(os.getenv("REGISTER_RATE_WINDOW_SECONDS", "300"))
+
 # Per-question time limit enforced server-side (seconds) plus a small grace
 # window for network latency before late answers are rejected.
 QUESTION_TIME_LIMIT_SECONDS = int(os.getenv("QUESTION_TIME_LIMIT_SECONDS", "90"))

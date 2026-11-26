@@ -34,6 +34,10 @@ class SlidingWindowLimiter:
         with self._lock:
             self._pruned(key, time.time()).append(time.time())
 
+    # Alias with outcome-neutral naming for endpoints where successes also
+    # count toward the limit (e.g. bulk account signups).
+    record_attempt = record_failure
+
     def reset(self, key: str) -> None:
         with self._lock:
             self._hits.pop(key, None)

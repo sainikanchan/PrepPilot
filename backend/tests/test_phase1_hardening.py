@@ -16,6 +16,7 @@ def _isolate_hardening_state():
     cache_snapshot = dict(qg._provider_cache)
     calls_snapshot = dict(qg._provider_calls)
     hits_snapshot = dict(auth_router._login_limiter._hits)
+    register_hits_snapshot = dict(auth_router._register_limiter._hits)
     yield
     qg._provider_cache.clear()
     qg._provider_cache.update(cache_snapshot)
@@ -23,6 +24,8 @@ def _isolate_hardening_state():
     qg._provider_calls.update(calls_snapshot)
     auth_router._login_limiter._hits.clear()
     auth_router._login_limiter._hits.update(hits_snapshot)
+    auth_router._register_limiter._hits.clear()
+    auth_router._register_limiter._hits.update(register_hits_snapshot)
 
 
 def _register_and_login(client, email, password="secret123"):
@@ -152,3 +155,37 @@ def test_health_reports_database_status(client):
     assert body["status"] == "ok"
     assert body["database"] == "ok"
     assert "version" in body
+
+
+def test_register_rate_limit_blocks_bulk_signups(client):
+    """Bulk account creation from one IP is refused with 429.
+
+    The suite runs with a raised REGISTER_RATE_LIMIT (single TestClient IP
+    registers dozens of accounts), so this test lowers the live threshold
+    directly and restores it afterwards.
+    """
+    limiter = auth_router._register_limiter
+    original_max = limiter.max_attempts
+    hits_before = dict(limiter._hits)
+    limiter.max_attempts = 3
+    try:
+        # Earlier tests in the session already registered from this same
+        # TestClient IP; start from a clean window for a deterministic count.
+        limiter._hits.clear()
+        statuses = []
+        for i in range(5):
+            r = client.post(
+                "/api/auth/register",
+                json={"name": "Bulk", "email": f"bulk-{i}@example.com", "password": "secret123"},
+            )
+            statuses.append(r.status_code)
+        # First attempts succeed, then the window refuses the rest.
+        assert statuses[:3] == [201, 201, 201], statuses
+        assert statuses[3:] == [429, 429], statuses
+        # Login is unaffected by the register limiter.
+        r = client.post("/api/auth/login", json={"email": "bulk-0@example.com", "password": "secret123"})
+        assert r.status_code == 200
+    finally:
+        limiter.max_attempts = original_max
+        limiter._hits.clear()
+        limiter._hits.update(hits_before)
