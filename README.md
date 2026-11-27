@@ -268,6 +268,39 @@ cd backend && APP_ENV=production JWT_SECRET=… CORS_ORIGINS=… SMTP_HOST=… \
 
 `gunicorn_conf.py` uses `uvicorn.workers.UvicornWorker` (FastAPI is ASGI).
 
+### Vercel (one project, two services)
+
+`vercel.json` at the repo root declares [Vercel
+Services](https://vercel.com/docs/services) (beta):
+
+- **`backend`** → `backend/` (FastAPI; Vercel auto-detects the `app` instance
+  in `app/main.py`). Its build command installs the spaCy `en_core_web_md`
+  model so production scoring keeps vector similarity instead of degrading to
+  the TF-IDF fallback.
+- **`frontend`** → `Frontend/` (Vite), with a service-level rewrite to
+  `index.html` so client-side routes deep-link correctly.
+
+Top-level rewrites own public traffic: `/api` and `/api/*` (plus `/health`)
+reach the backend with their original paths intact — the FastAPI routers are
+already prefixed `/api/…` — and everything else serves the frontend. No
+service bindings are required: the browser calls the API through the public
+`/api` rewrite on the same origin.
+
+Required project environment variables (Production **and** Preview):
+
+| Variable | Value |
+| --- | --- |
+| `APP_ENV` | `production` (otherwise password-reset responses leak a dev token) |
+| `JWT_SECRET` | `openssl rand -hex 32` |
+| `CORS_ORIGINS` | `https://<project>.vercel.app` |
+| `SMTP_HOST` | any non-empty host, e.g. `smtp.example.com` (reset mail is not delivered without real SMTP) |
+| `DATABASE_URL` | a persistent Postgres URL — `postgres://` is normalized to `postgresql://` automatically; SQLite would be an ephemeral per-instance file |
+| `FRONTEND_BASE_URL` | `https://<project>.vercel.app` |
+
+Migrations and the question seed run at cold start (`init_schema()` /
+`seed_questions()`), so `DATABASE_URL` must be reachable from the function.
+Rate-limit windows are per process and reset when an instance recycles.
+
 ## Browser limitations
 
 - Speech recognition uses the browser Web Speech API (Chrome/Edge best);

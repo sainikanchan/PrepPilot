@@ -9,11 +9,25 @@ APP_ENV = os.getenv("APP_ENV", "development").strip().lower()
 IS_PRODUCTION = APP_ENV == "production"
 
 # Absolute SQLite path (backend/preppilot.db) so the database does not
-# depend on the process working directory. Postgres URLs pass through as-is.
+# depend on the process working directory. Postgres URLs pass through with
+# only the legacy scheme normalized (see _normalize_db_url).
 _DEFAULT_SQLITE = "sqlite:///" + os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "preppilot.db"
 )
-DATABASE_URL = os.getenv("DATABASE_URL", _DEFAULT_SQLITE)
+
+
+def _normalize_db_url(url: str) -> str:
+    """Normalize legacy ``postgres://`` URLs to SQLAlchemy 2's dialect.
+
+    Some managed Postgres providers still emit the deprecated scheme, which
+    SQLAlchemy 2.x rejects with an opaque NoSuchModuleError at startup.
+    """
+    if url.startswith("postgres://"):
+        return "postgresql://" + url[len("postgres://"):]
+    return url
+
+
+DATABASE_URL = _normalize_db_url(os.getenv("DATABASE_URL", _DEFAULT_SQLITE))
 JWT_SECRET = os.getenv("JWT_SECRET", "preppilot-dev-secret-change-me")
 JWT_ALGORITHM = "HS256"
 TOKEN_EXPIRE_MINUTES = int(os.getenv("TOKEN_EXPIRE_MINUTES", "1440"))

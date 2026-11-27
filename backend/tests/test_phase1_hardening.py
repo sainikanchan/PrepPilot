@@ -148,6 +148,22 @@ def test_production_requires_strong_jwt_secret(monkeypatch):
     config.validate_config()
 
 
+def test_legacy_postgres_scheme_is_normalized():
+    """Managed providers still emit postgres://; SQLAlchemy 2 only accepts postgresql://."""
+    from app.config import _normalize_db_url
+
+    assert (
+        _normalize_db_url("postgres://user:pass@db.example/preppilot")
+        == "postgresql://user:pass@db.example/preppilot"
+    )
+    # Already-modern URLs and SQLite paths pass through untouched.
+    assert (
+        _normalize_db_url("postgresql://user:pass@db.example/preppilot")
+        == "postgresql://user:pass@db.example/preppilot"
+    )
+    assert _normalize_db_url("sqlite:////abs/path.db") == "sqlite:////abs/path.db"
+
+
 def test_health_reports_database_status(client):
     r = client.get("/health")
     assert r.status_code == 200
