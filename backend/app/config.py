@@ -86,6 +86,14 @@ def validate_config():
             problems.append(
                 "SMTP_HOST must be set when APP_ENV=production (password reset requires email)"
             )
+        if DATABASE_URL.startswith("sqlite"):
+            # Serverless hosts (e.g. Vercel) have read-only filesystems, so the
+            # SQLite fallback dies with an opaque "unable to open database file"
+            # during startup. Require a real database up front instead.
+            problems.append(
+                "DATABASE_URL must be a postgresql:// URL when APP_ENV=production "
+                "(SQLite cannot persist on serverless hosts)"
+            )
     if problems:
         raise RuntimeError("Invalid configuration: " + "; ".join(problems))
 

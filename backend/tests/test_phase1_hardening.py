@@ -137,6 +137,9 @@ def test_production_requires_strong_jwt_secret(monkeypatch):
     monkeypatch.setattr(config, "JWT_SECRET", "preppilot-dev-secret-change-me")
     monkeypatch.setattr(config, "CORS_ORIGINS", ["https://app.example.com"])
     monkeypatch.setattr(config, "SMTP_HOST", "")
+    monkeypatch.setattr(
+        config, "DATABASE_URL", "postgresql://user:pass@db.example/preppilot"
+    )
     with pytest.raises(RuntimeError, match="JWT_SECRET"):
         config.validate_config()
     # Production also requires SMTP for password reset.
@@ -146,6 +149,10 @@ def test_production_requires_strong_jwt_secret(monkeypatch):
     # A strong secret and SMTP configured passes validation.
     monkeypatch.setattr(config, "SMTP_HOST", "smtp.example.com")
     config.validate_config()
+    # ...but only with a real database: SQLite is rejected in production.
+    monkeypatch.setattr(config, "DATABASE_URL", "sqlite:////tmp/x.db")
+    with pytest.raises(RuntimeError, match="DATABASE_URL"):
+        config.validate_config()
 
 
 def test_legacy_postgres_scheme_is_normalized():
