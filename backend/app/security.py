@@ -40,6 +40,21 @@ def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(bearer)
             user = None
     except Exception:
         user = None
+    if user is None:
+        # Fallback: a Neon Auth (Managed Better Auth) session token. Local
+        # JWT auth stays authoritative; Neon Auth is only consulted when the
+        # bearer is not one of ours, and it never overrides a valid local user.
+        from .services import neon_auth
+
+        try:
+            neon_identity = neon_auth.validate_session(credentials.credentials)
+        except Exception:  # Neon Auth outage must never break local auth
+            neon_identity = None
+        if neon_identity:
+            try:
+                user = neon_auth.link_local_user(db, neon_identity)
+            except Exception:  # provisioning failure -> normal 401 path
+                user = None
     if not user:
         raise HTTPException(401, "Invalid or expired token")
     return user

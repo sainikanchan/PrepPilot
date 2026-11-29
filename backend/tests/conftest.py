@@ -20,6 +20,28 @@ os.environ.setdefault("REGISTER_RATE_LIMIT", "100000")
 os.environ["OPENAI_API_KEY"] = ""
 os.environ["GEMINI_API_KEY"] = ""
 os.environ["QUESTION_PROVIDER"] = "openai"
+# Never call real Neon services either: the repo-root .env.local (pulled by
+# `neon pull`) would otherwise leak live credentials into the suite — load_dotenv
+# never overrides a key that already exists, even an empty one.
+os.environ["NEON_AI_GATEWAY_TOKEN"] = ""
+os.environ["NEON_AUTH_BASE_URL"] = ""
+os.environ["AWS_ACCESS_KEY_ID"] = ""
+os.environ["AWS_SECRET_ACCESS_KEY"] = ""
+os.environ["AWS_ENDPOINT_URL_S3"] = ""
+os.environ["NEON_BRANCH_ID"] = ""
+os.environ["NEON_FUNCTION_HOST_SUFFIX"] = ""
+# DATABASE_URL is already set above to the temp SQLite. DATABASE_URL_UNPOOLED
+# must also be blanked here so that `neon load_dotenv` below doesn't pull the
+# real Neon unpooled URL from .env.local and point alembic at production.
+os.environ["DATABASE_URL_UNPOOLED"] = ""
+# Realtime sealing is local cryptography (no network). A syntactically valid
+# fake secret lets the capability endpoint be tested without Neon.
+import base64  # noqa: E402
+
+os.environ["NEON_REALTIME_SECRET"] = "nrt_live_1" + base64.urlsafe_b64encode(
+    b"preppilot-test-realtime-key-32b!"
+).rstrip(b"=").decode()
+os.environ.setdefault("NEON_REALTIME_URL", "wss://realtime.invalid/")
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 

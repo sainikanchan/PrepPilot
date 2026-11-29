@@ -11,3 +11,7 @@ backend/preppilot.db-wal
 backend/preppilot.db-shm
 backups/
 *.dump
+.neon
+.env.local
+.agents/
+skills-lock.json

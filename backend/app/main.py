@@ -14,7 +14,7 @@ from .config import CORS_ORIGINS, IS_PRODUCTION, validate_config
 from .database import Base, engine, SessionLocal
 from .models import Question
 from .services.question_bank import QUESTIONS
-from .routers import auth, interviews, reports, profile, feedback, practice
+from .routers import auth, interviews, reports, profile, feedback, practice, realtime, functions_router
 
 logger = logging.getLogger("preppilot")
 
@@ -127,6 +127,8 @@ app.include_router(reports.router, prefix="/api/reports", tags=["Reports"])
 app.include_router(profile.router, prefix="/api/profile", tags=["Profile"])
 app.include_router(feedback.router, prefix="/api/feedback", tags=["Feedback"])
 app.include_router(practice.router, prefix="/api/practice", tags=["Practice"])
+app.include_router(realtime.router, prefix="/api/realtime", tags=["Realtime"])
+app.include_router(functions_router.router, prefix="/api/functions", tags=["Functions"])
 
 
 @app.get("/health")

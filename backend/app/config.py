@@ -5,6 +5,17 @@ from dotenv import load_dotenv
 # Load backend/.env when present; real environment variables take precedence.
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
 
+# Also load the repo-root .env.local written by `neon pull` / `neon deploy`
+# (pooled/unpooled DATABASE_URL, AI Gateway, Auth, Realtime, storage creds).
+# Loaded second with override=False so real environment variables and
+# backend/.env still win; .env.local only fills what is not already set.
+load_dotenv(
+    os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+        ".env.local",
+    )
+)
+
 APP_ENV = os.getenv("APP_ENV", "development").strip().lower()
 IS_PRODUCTION = APP_ENV == "production"
 
@@ -103,6 +114,30 @@ OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
 OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
 QUESTION_GEN_TIMEOUT_SECONDS = float(os.getenv("QUESTION_GEN_TIMEOUT_SECONDS", "15"))
+
+# Neon AI Gateway (OpenAI-compatible). When no provider key is configured,
+# route the "openai" provider through the gateway credential pulled by
+# `neon pull` — one Neon token instead of a separate OpenAI account/key.
+NEON_AI_GATEWAY_BASE_URL = os.getenv("NEON_AI_GATEWAY_BASE_URL", "").rstrip("/")
+NEON_AI_GATEWAY_TOKEN = os.getenv("NEON_AI_GATEWAY_TOKEN", "")
+if not OPENAI_API_KEY and NEON_AI_GATEWAY_TOKEN and NEON_AI_GATEWAY_BASE_URL:
+    OPENAI_API_KEY = NEON_AI_GATEWAY_TOKEN
+    if os.getenv("OPENAI_BASE_URL") is None:
+        OPENAI_BASE_URL = NEON_AI_GATEWAY_BASE_URL + "/v1"
+
+# Neon Auth (Managed Better Auth). PrepPilot keeps its own JWT auth; the
+# Neon Auth endpoint is accepted as an *additional* verified identity
+# source (see services/neon_auth.py) — it never replaces the local one.
+NEON_AUTH_BASE_URL = os.getenv("NEON_AUTH_BASE_URL", "").rstrip("/")
+
+# Neon Functions: deployed functions resolve to
+# https://<branch_id>-<function_name><suffix>/
+NEON_BRANCH_ID = os.getenv("NEON_BRANCH_ID", "")
+NEON_FUNCTION_HOST_SUFFIX = os.getenv("NEON_FUNCTION_HOST_SUFFIX", "")
+
+# Neon Realtime: WebSocket endpoint plus the server-only sealing secret.
+NEON_REALTIME_URL = os.getenv("NEON_REALTIME_URL", "")
+NEON_REALTIME_SECRET = os.getenv("NEON_REALTIME_SECRET", "")
 
 # Provider selection for dynamic question generation.
 QUESTION_PROVIDER = os.getenv("QUESTION_PROVIDER", "openai").strip().lower()

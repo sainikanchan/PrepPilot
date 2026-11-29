@@ -15,7 +15,13 @@ from app.models import Base  # noqa: E402
 config = context.config
 
 # Always use the application's configured database, not the placeholder URL.
-config.set_main_option("sqlalchemy.url", DATABASE_URL)
+# Neon: DDL/migrations run against the UNPOOLED endpoint; the pooled URL is
+# for application traffic only (Neon's pooler does not support session-level
+# features some migrations rely on).
+import os  # noqa: E402
+
+MIGRATIONS_URL = os.getenv("DATABASE_URL_UNPOOLED") or DATABASE_URL
+config.set_main_option("sqlalchemy.url", MIGRATIONS_URL)
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
